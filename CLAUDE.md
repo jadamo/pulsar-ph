@@ -1,6 +1,6 @@
 # Project Goal
 
-The end goal is a personal app with the following features:
+The end goal is a personal iphone app with the following features:
 
 - Scrapes the Arxiv daily
 - Allows the user to save papers of interest
@@ -10,7 +10,7 @@ The end goal is a personal app with the following features:
 ## Project structure
 
 - The backend should be written in Python in the `backends` folder
-- The backend runs in the miniconda ``pulsar_p`` enviornment
+- The backend runs in the miniconda ``pulsar_ph`` enviornment
 
 ## Guardrails
 

@@ -1,4 +1,5 @@
 # File that contains functions to interact with the arXiv API
+import re
 import urllib, urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -32,9 +33,13 @@ class  arxiv_parser:
     # ------------------------------------------------------------------
 
     def fetch(self) -> list[dict]:
-        """Query the arXiv API and return a list of papers. Each entry is a dict:
-            
-            {"title": str, "abstract": str, "authors": list[str], "url": str}
+        """Query the arXiv API and return a list of papers (newest first). Each entry is a dict:
+
+            {"id": str, "url": str, "title": str, "abstract": str,
+             "authors": list[str], "published": str}
+
+        `id` is the version-less arXiv identifier (e.g. "2412.01234"), stable across revisions.
+        `published` is the original submission date as "YYYY-MM-DD".
         """
         url = self._build_url()
         raw = self._get(url)
@@ -65,23 +70,31 @@ class  arxiv_parser:
         with urllib.request.urlopen(url) as response:
             return response.read()
 
-    def _parse(self, raw: bytes) -> dict:
+    def _parse(self, raw: bytes) -> list[dict]:
         root = ET.fromstring(raw)
-        papers = {}
+        papers = []
         for entry in root.findall(f"{{{ATOM_NS}}}entry"):
-            title = self._text(entry, f"{{{ATOM_NS}}}title")
-            abstract = self._text(entry, f"{{{ATOM_NS}}}summary")
-            url = self._entry_url(entry)
             authors = [
                 self._text(author, f"{{{ATOM_NS}}}name")
                 for author in entry.findall(f"{{{ATOM_NS}}}author")
             ]
-            papers[url] = {
-                "title": title,
-                "abstract": abstract,
+            papers.append({
+                "id": self._entry_id(entry),
+                "url": self._entry_url(entry),
+                "title": self._text(entry, f"{{{ATOM_NS}}}title"),
+                "abstract": self._text(entry, f"{{{ATOM_NS}}}summary"),
                 "authors": authors,
-            }
+                # Atom timestamps look like "2024-12-16T18:59:59Z"; keep just the date
+                "published": self._text(entry, f"{{{ATOM_NS}}}published")[:10],
+            })
         return papers
+
+    def _entry_id(self, entry: ET.Element) -> str:
+        # <id> looks like "http://arxiv.org/abs/2412.01234v2" (or ".../abs/astro-ph/0601001v1"
+        # for old-style ids). Strip the prefix and version so the id is stable across revisions.
+        raw_id = self._text(entry, f"{{{ATOM_NS}}}id")
+        raw_id = raw_id.split("/abs/", 1)[-1]
+        return re.sub(r"v\d+$", "", raw_id)
 
     def _text(self, element: ET.Element, tag: str) -> str:
         node = element.find(tag)
