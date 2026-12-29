@@ -12,6 +12,11 @@ class Settings(BaseSettings):
     # SQLite file holding papers, interactions, and saved/liked state.
     # Override with the DATABASE_PATH environment variable (e.g. for testing).
     database_path: Path = BACKEND_DIR / "data" / "pulsar.db"
+    # Trained ranking weights (head + author embeddings; the frozen encoder isn't saved).
+    # A `.json` file with the same name stores training stats. Override with MODEL_WEIGHTS_PATH.
+    model_weights_path: Path = BACKEND_DIR / "data" / "model.pt"
+    # How many no-feedback ("Ignore") papers to include when training, most recent first
+    max_unlabeled_for_training: int = 2000
 
     class Config:
         env_file = ".env"

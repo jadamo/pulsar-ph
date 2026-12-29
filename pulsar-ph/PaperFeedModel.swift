@@ -8,7 +8,32 @@
 import Foundation
 import Observation
 
-/// Holds the app's paper state: today's feed, saved papers, liked/saved status, and errors.
+/// The two ways the Today tab can order papers.
+enum FeedKind: String, CaseIterable, Identifiable {
+    /// Ordered by the ranking model (backend `/feed`)
+    case forYou
+    /// Newest submissions first, no personalization (backend `/arxiv/paper_list`)
+    case newest
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .forYou: "For You"
+        case .newest: "Newest"
+        }
+    }
+}
+
+/// What one feed is currently showing.
+struct FeedState {
+    var papers: [Paper] = []
+    var isLoading = false
+    /// Shown when the feed fails to load; nil when everything is fine.
+    var errorMessage: String?
+}
+
+/// Holds the app's paper state: the feeds, saved papers, liked/saved/hidden status, and errors.
 ///
 /// `@Observable` makes SwiftUI redraw any view that reads one of these properties
 /// whenever it changes. Views only display this state and call methods like `refresh`
@@ -18,13 +43,11 @@ final class PaperFeedModel {
     /// Which backend to talk to. Set by ContentView whenever the address in Settings changes.
     var client: APIClient?
 
-    private(set) var papers: [Paper]
+    /// One entry per feed that has been loaded (see `state(of:)`).
+    private var feeds: [FeedKind: FeedState] = [:]
     private(set) var savedPapers: [Paper]
-    private(set) var isLoading = false
     private(set) var isLoadingSaved = false
 
-    /// Shown when the feed fails to load; nil when everything is fine.
-    var errorMessage: String?
     /// Shown when the Saved list fails to load.
     var savedErrorMessage: String?
     /// Shown when a like/save couldn't be sent to the backend.
@@ -37,11 +60,29 @@ final class PaperFeedModel {
     /// Papers with a like/save request still in flight (their buttons are disabled meanwhile).
     private var pendingPaperIDs: Set<String> = []
 
+    /// `papers` pre-fills the For You feed (handy for Xcode Previews).
     init(papers: [Paper] = [], savedPapers: [Paper] = []) {
-        self.papers = papers
         self.savedPapers = savedPapers
+        if !papers.isEmpty {
+            feeds[.forYou] = FeedState(papers: papers)
+        }
         remember(papers)
         remember(savedPapers)
+    }
+
+    // MARK: - Reading feeds
+
+    func state(of kind: FeedKind) -> FeedState { feeds[kind] ?? FeedState() }
+
+    /// True when the For You feed was actually ordered by a trained model
+    /// (before the first training run, the backend sends it newest-first with no scores).
+    func isRanked(_ kind: FeedKind) -> Bool {
+        kind == .forYou && state(of: kind).papers.contains { $0.score != nil }
+    }
+
+    /// Dismisses a feed's error message (e.g. after the user taps OK on the alert).
+    func clearError(_ kind: FeedKind) {
+        feeds[kind, default: FeedState()].errorMessage = nil
     }
 
     // MARK: - Reading status
@@ -53,28 +94,42 @@ final class PaperFeedModel {
 
     // MARK: - Loading
 
-    /// Fetches the latest papers. On failure, keeps any papers already on screen
-    /// and sets `errorMessage` instead.
-    func refresh() async {
+    /// Fetches the latest papers for one feed. On failure, keeps any papers already on
+    /// screen and sets that feed's `errorMessage` instead.
+    func refresh(_ kind: FeedKind) async {
         guard let client else {
-            errorMessage = APIError.invalidAddress.errorDescription
+            feeds[kind, default: FeedState()].errorMessage = APIError.invalidAddress.errorDescription
             return
         }
-        guard !isLoading else { return }  // ignore overlapping refreshes
+        guard !state(of: kind).isLoading else { return }  // ignore overlapping refreshes
 
-        isLoading = true
-        defer { isLoading = false }
+        feeds[kind, default: FeedState()].isLoading = true
+        defer { feeds[kind]?.isLoading = false }
 
         do {
-            let fetched = try await client.fetchPapers()
+            let fetched = try await client.fetchPapers(kind)
             remember(fetched)
-            papers = fetched
-            errorMessage = nil
+            feeds[kind]?.papers = fetched
+            feeds[kind]?.errorMessage = nil
         } catch where Self.isCancellation(error) {
             // The view went away mid-request (e.g. the address changed); not an error.
         } catch {
-            errorMessage = error.localizedDescription
+            feeds[kind]?.errorMessage = error.localizedDescription
         }
+    }
+
+    /// Loads a feed only if it has never been loaded (used when switching to it).
+    func loadIfNeeded(_ kind: FeedKind) async {
+        let current = state(of: kind)
+        if current.papers.isEmpty && !current.isLoading && current.errorMessage == nil {
+            await refresh(kind)
+        }
+    }
+
+    /// Forgets a feed's papers so it reloads the next time it's shown
+    /// (e.g. after switching to a different backend).
+    func discard(_ kind: FeedKind) {
+        feeds[kind] = nil
     }
 
     /// Fetches the saved papers for the Saved tab.
@@ -153,17 +208,20 @@ final class PaperFeedModel {
 
     // MARK: - Reset
 
-    /// Erases all paper data on the backend, clears everything held locally, then reloads
-    /// today's papers (which come back with nothing liked or saved).
+    /// Erases all paper data (and the trained ranking model) on the backend, clears everything
+    /// held locally, then reloads the feeds that were showing (nothing liked, saved, or hidden).
     /// Throws if the backend couldn't do it, so the caller can show the error.
     func purgeAllData() async throws -> PurgeResult {
         guard let client else { throw APIError.invalidAddress }
         let result = try await client.purgeData()
 
+        let loadedFeeds = FeedKind.allCases.filter { !state(of: $0).papers.isEmpty }
         status = [:]
         savedPapers = []
-        papers = []
-        await refresh()
+        feeds = [:]
+        for kind in loadedFeeds {
+            await refresh(kind)
+        }
         return result
     }
 

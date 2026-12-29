@@ -9,6 +9,7 @@ interactions  Append-only log of user actions (click / like / unlike / save / un
               and clicks are positive; hides are negative. Rows are never edited.
 paper_state   Current per-paper status (liked? saved? hidden? how many clicks?), updated
               together with `interactions` so the app can show the right state cheaply.
+paper_embeddings  Cached SPECTER2 vectors, so each paper is run through the encoder once.
 
 Usage
 -----
@@ -19,6 +20,8 @@ Usage
 """
 import json
 import sqlite3
+
+import numpy as np
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,6 +67,12 @@ CREATE TABLE IF NOT EXISTS paper_state (
     saved_at     TEXT,                     -- when it was (most recently) saved; NULL if not saved
     click_count  INTEGER NOT NULL DEFAULT 0,
     hidden       INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS paper_embeddings (
+    paper_id  TEXT PRIMARY KEY REFERENCES papers(id),
+    encoder   TEXT NOT NULL,               -- which model produced it; recomputed if this changes
+    vector    BLOB NOT NULL                -- float32 array stored as raw bytes
 );
 """
 
@@ -257,6 +266,58 @@ def record_interaction(conn: sqlite3.Connection, paper_id: str, type: Interactio
     return {"paper_id": paper_id, **_flags(row)}
 
 
+def interaction_count(conn: sqlite3.Connection) -> int:
+    """Total number of logged interactions (used to decide when to retrain)."""
+    return conn.execute("SELECT COUNT(*) FROM interactions").fetchone()[0]
+
+
+# ----------------------------------------------------------------------
+# Machine learning: training data and embedding cache
+# ----------------------------------------------------------------------
+
+def training_examples(conn: sqlite3.Connection, max_unlabeled: int = 2000) -> list[dict]:
+    """Papers for training, each with liked/saved/hidden flags and click_count.
+
+    Returns every paper with any feedback, plus up to `max_unlabeled` of the most recently
+    shown papers with no feedback (the "Ignore" examples).
+    """
+    columns = """p.*, COALESCE(s.liked, 0) AS liked, COALESCE(s.saved, 0) AS saved,
+                 COALESCE(s.hidden, 0) AS hidden, COALESCE(s.click_count, 0) AS click_count"""
+    has_feedback = "(s.liked = 1 OR s.saved = 1 OR s.hidden = 1 OR s.click_count > 0)"
+    labeled = conn.execute(
+        f"SELECT {columns} FROM papers p JOIN paper_state s ON s.paper_id = p.id WHERE {has_feedback}"
+    ).fetchall()
+    unlabeled = conn.execute(
+        f"""SELECT {columns} FROM papers p LEFT JOIN paper_state s ON s.paper_id = p.id
+            WHERE s.paper_id IS NULL OR NOT {has_feedback}
+            ORDER BY p.first_seen DESC, p.published DESC
+            LIMIT ?""",
+        (max_unlabeled,),
+    ).fetchall()
+    return [{**_paper_from_row(r), "click_count": r["click_count"]} for r in labeled + unlabeled]
+
+
+def get_embeddings(conn: sqlite3.Connection, paper_ids: list[str], encoder: str) -> dict[str, np.ndarray]:
+    """Cached embeddings for whichever of `paper_ids` have one from `encoder`."""
+    if not paper_ids:
+        return {}
+    placeholders = ",".join("?" * len(paper_ids))
+    rows = conn.execute(
+        f"SELECT paper_id, vector FROM paper_embeddings WHERE encoder = ? AND paper_id IN ({placeholders})",
+        [encoder, *paper_ids],
+    ).fetchall()
+    return {r["paper_id"]: np.frombuffer(r["vector"], dtype=np.float32) for r in rows}
+
+
+def put_embeddings(conn: sqlite3.Connection, vectors: dict[str, np.ndarray], encoder: str) -> None:
+    """Store (or replace) embeddings. Papers must already be in the `papers` table."""
+    conn.executemany(
+        """INSERT INTO paper_embeddings (paper_id, encoder, vector) VALUES (?, ?, ?)
+           ON CONFLICT(paper_id) DO UPDATE SET encoder = excluded.encoder, vector = excluded.vector""",
+        [(pid, encoder, np.asarray(v, dtype=np.float32).tobytes()) for pid, v in vectors.items()],
+    )
+
+
 # ----------------------------------------------------------------------
 # Reset
 # ----------------------------------------------------------------------
@@ -288,6 +349,7 @@ def purge_all(conn: sqlite3.Connection) -> dict:
         "interactions_deleted": conn.execute("SELECT COUNT(*) FROM interactions").fetchone()[0],
     }
     # Children before parents, so foreign keys are never violated mid-way
+    conn.execute("DELETE FROM paper_embeddings")
     conn.execute("DELETE FROM interactions")
     conn.execute("DELETE FROM paper_state")
     conn.execute("DELETE FROM papers")

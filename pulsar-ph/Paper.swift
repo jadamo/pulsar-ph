@@ -30,6 +30,9 @@ struct Paper: Codable, Identifiable, Hashable {
     var liked = false
     var saved = false
     var hidden = false
+    /// The ranking model's score (higher = more likely to interest you). Only present in the
+    /// For You feed once a model has been trained; nil otherwise.
+    var score: Double? = nil
 
     /// Link to the PDF, built from the id (e.g. https://arxiv.org/pdf/2412.01234)
     var pdfURL: URL? {

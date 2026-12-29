@@ -8,6 +8,8 @@ struct ContentView: View {
     @State private var feed = PaperFeedModel()
     /// Saved on-device (UserDefaults), so the address survives app restarts.
     @AppStorage("backendURL") private var backendURL = APIClient.defaultBaseURL
+    /// For You or Newest; remembered across launches.
+    @AppStorage("feedKind") private var feedKind = FeedKind.forYou
     @State private var showingSettings = false
 
     var body: some View {
@@ -15,7 +17,7 @@ struct ContentView: View {
             Tab("Today", systemImage: "newspaper") {
                 // Each tab gets its own NavigationStack so it remembers its own back-history.
                 NavigationStack {
-                    PaperListView(feed: feed, onRefresh: { await feed.refresh() })
+                    PaperListView(feed: feed, kind: $feedKind)
                         .navigationTitle("Today")
                         .toolbar { settingsButton }
                 }
@@ -34,7 +36,12 @@ struct ContentView: View {
         // from a paper doesn't trigger another fetch.
         .task(id: backendURL) {
             feed.client = APIClient(baseURLString: backendURL)
-            async let today: Void = feed.refresh()
+            // The feed not on screen is dropped and reloads when you switch to it,
+            // so a new backend address never shows papers from the old one.
+            for kind in FeedKind.allCases where kind != feedKind {
+                feed.discard(kind)
+            }
+            async let today: Void = feed.refresh(feedKind)
             async let saved: Void = feed.loadSaved()
             _ = await (today, saved)   // load both at the same time
         }

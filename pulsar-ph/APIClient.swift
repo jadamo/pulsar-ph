@@ -32,9 +32,14 @@ struct APIClient {
 
     // MARK: - Endpoints
 
-    /// GET /arxiv/paper_list: recent papers, newest first, with liked/saved flags.
-    func fetchPapers(numPapers: Int = 100) async throws -> [Paper] {
-        var components = URLComponents(url: baseURL.appending(path: "arxiv/paper_list"),
+    /// Recent papers with liked/saved/hidden flags, either ranked for you
+    /// (GET /feed) or newest first (GET /arxiv/paper_list).
+    func fetchPapers(_ kind: FeedKind, numPapers: Int = 100) async throws -> [Paper] {
+        let path = switch kind {
+        case .forYou: "feed"
+        case .newest: "arxiv/paper_list"
+        }
+        var components = URLComponents(url: baseURL.appending(path: path),
                                        resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "num_papers", value: String(numPapers))]
         guard let url = components?.url else { throw APIError.invalidAddress }
