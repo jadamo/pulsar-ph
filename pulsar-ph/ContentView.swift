@@ -1,32 +1,42 @@
 import SwiftUI
 import Playgrounds
 
-/// The app's root screen. Owns the feed model and the saved backend address,
-/// and wires them into the feed and settings screens.
+/// The app's root screen. Owns the paper model and the saved backend address,
+/// and wires them into the Today and Saved tabs and the settings screen.
 struct ContentView: View {
-    /// Created once and kept alive for the life of the screen.
+    /// Created once and kept alive for the life of the app; shared by both tabs.
     @State private var feed = PaperFeedModel()
     /// Saved on-device (UserDefaults), so the address survives app restarts.
     @AppStorage("backendURL") private var backendURL = APIClient.defaultBaseURL
     @State private var showingSettings = false
 
     var body: some View {
-        NavigationStack {
-            PaperListView(feed: feed, onRefresh: refresh)
-                .navigationTitle("Today")
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Settings", systemImage: "gearshape") {
-                            showingSettings = true
-                        }
-                    }
+        TabView {
+            Tab("Today", systemImage: "newspaper") {
+                // Each tab gets its own NavigationStack so it remembers its own back-history.
+                NavigationStack {
+                    PaperListView(feed: feed, onRefresh: { await feed.refresh() })
+                        .navigationTitle("Today")
+                        .toolbar { settingsButton }
                 }
+            }
+
+            Tab("Saved", systemImage: "bookmark") {
+                NavigationStack {
+                    SavedPapersView(feed: feed)
+                        .navigationTitle("Saved")
+                        .toolbar { settingsButton }
+                }
+            }
         }
         // Load on launch, and reload whenever the backend address changes.
-        // Attached to the NavigationStack (not the list) so going back from a
-        // paper doesn't trigger another fetch.
+        // Attached to the TabView (not a list) so switching tabs or going back
+        // from a paper doesn't trigger another fetch.
         .task(id: backendURL) {
-            await refresh()
+            feed.client = APIClient(baseURLString: backendURL)
+            async let today: Void = feed.refresh()
+            async let saved: Void = feed.loadSaved()
+            _ = await (today, saved)   // load both at the same time
         }
         .sheet(isPresented: $showingSettings) {
             SettingsView(backendURL: $backendURL)
@@ -35,8 +45,12 @@ struct ContentView: View {
         .onOpenURL(prefersInApp: true)
     }
 
-    private func refresh() async {
-        await feed.refresh(from: APIClient(baseURLString: backendURL))
+    private var settingsButton: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Settings", systemImage: "gearshape") {
+                showingSettings = true
+            }
+        }
     }
 }
 

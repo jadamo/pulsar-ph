@@ -1,11 +1,20 @@
-from fastapi import FastAPI, Query
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 from typing import Annotated
 from .arxiv import arxiv_parser
 from .utils import *
+from .. import db
 from ..config import settings
 
-app = FastAPI(title="pulsar-ph")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.init_db()  # create the SQLite file/tables on first run
+    yield
+
+
+app = FastAPI(title="pulsar-ph", lifespan=lifespan)
 
 
 class Paper(BaseModel):
@@ -16,6 +25,21 @@ class Paper(BaseModel):
     abstract: str
     authors: list[str]
     published: str        # submission date, "YYYY-MM-DD"
+    liked: bool = False   # current user state, from the database
+    saved: bool = False
+
+
+class InteractionIn(BaseModel):
+    """Body of POST /interactions."""
+    paper_id: str
+    type: db.InteractionType   # "click" | "like" | "unlike" | "save" | "unsave"
+
+
+class PaperState(BaseModel):
+    """A paper's state after an interaction, so the app can confirm what it shows."""
+    paper_id: str
+    liked: bool
+    saved: bool
 
 
 @app.get("/health")
@@ -24,7 +48,7 @@ def health() -> dict:
     return {"status": "ok"}
 
 
-# Plain `def` (not `async def`): the arXiv request is blocking, so FastAPI runs this in a
+# FastAPI runs this in a
 # worker thread instead of stalling the server while waiting on arXiv.
 @app.get("/arxiv/paper_list", response_model=list[Paper])
 def create_full_paper_list(start_date: str | None = None,
@@ -44,4 +68,26 @@ def create_full_paper_list(start_date: str | None = None,
         end_date=end_date,
         max_results=num_papers,
     )
-    return parser.fetch()
+    papers = parser.fetch()
+
+    # Remember every paper shown (so it can be saved/liked later), and add liked/saved flags.
+    with db.connect() as conn:
+        db.upsert_papers(conn, papers)
+        return db.attach_state(conn, papers)
+
+
+@app.post("/interactions", response_model=PaperState)
+def create_interaction(interaction: InteractionIn):
+    """Record a click / like / unlike / save / unsave and return the paper's new state."""
+    with db.connect() as conn:
+        try:
+            return db.record_interaction(conn, interaction.paper_id, interaction.type)
+        except db.UnknownPaperError:
+            raise HTTPException(status_code=404, detail=f"Unknown paper {interaction.paper_id!r}")
+
+
+@app.get("/saved", response_model=list[Paper])
+def list_saved_papers():
+    """All saved papers, most recently saved first."""
+    with db.connect() as conn:
+        return db.saved_papers(conn)

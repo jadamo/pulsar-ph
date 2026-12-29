@@ -1,7 +1,12 @@
 __pycache__/
 
+.DS_Store
+
 backend/app/__pycache__/
 
 notebooks/
 
 *.pyc
+
+# Personal data: SQLite database of papers, likes, and saves
+backend/data/

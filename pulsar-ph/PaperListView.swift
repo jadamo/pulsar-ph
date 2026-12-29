@@ -20,7 +20,7 @@ struct PaperListView: View {
         }
         .listStyle(.plain)
         .navigationDestination(for: Paper.self) { paper in
-            PaperDetailView(paper: paper)
+            PaperDetailView(paper: paper, feed: feed)
         }
         .refreshable { await onRefresh() }
         // Shown on top of the (empty) list when there's nothing to display yet.
