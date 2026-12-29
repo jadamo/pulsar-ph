@@ -58,6 +58,15 @@ struct APIClient {
         return try decode(PaperStatus.self, from: try await perform(request))
     }
 
+    /// DELETE /data: erases all papers, likes, saves, and history on the backend
+    /// (the backend writes a backup copy first).
+    func purgeData() async throws -> PurgeResult {
+        var request = URLRequest(url: baseURL.appending(path: "data"))
+        request.httpMethod = "DELETE"
+        request.timeoutInterval = 30
+        return try decode(PurgeResult.self, from: try await perform(request))
+    }
+
     /// GET /health: true if the backend answers. Used by the "Test Connection" button.
     func checkHealth() async -> Bool {
         do {
@@ -127,6 +136,19 @@ private struct InteractionRequest: Encodable {
 struct PaperStatus: Decodable, Equatable {
     var liked: Bool
     var saved: Bool
+}
+
+/// Response of DELETE /data.
+struct PurgeResult: Decodable {
+    let papersDeleted: Int
+    let interactionsDeleted: Int
+    let backupPath: String
+
+    enum CodingKeys: String, CodingKey {
+        case papersDeleted = "papers_deleted"
+        case interactionsDeleted = "interactions_deleted"
+        case backupPath = "backup_path"
+    }
 }
 
 // MARK: - Errors

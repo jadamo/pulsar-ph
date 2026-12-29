@@ -145,6 +145,22 @@ final class PaperFeedModel {
         }
     }
 
+    // MARK: - Reset
+
+    /// Erases all paper data on the backend, clears everything held locally, then reloads
+    /// today's papers (which come back with nothing liked or saved).
+    /// Throws if the backend couldn't do it, so the caller can show the error.
+    func purgeAllData() async throws -> PurgeResult {
+        guard let client else { throw APIError.invalidAddress }
+        let result = try await client.purgeData()
+
+        status = [:]
+        savedPapers = []
+        papers = []
+        await refresh()
+        return result
+    }
+
     // MARK: - Helpers
 
     /// Records a paper's status and keeps the Saved list in sync with it.

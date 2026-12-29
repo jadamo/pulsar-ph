@@ -91,3 +91,22 @@ def list_saved_papers():
     """All saved papers, most recently saved first."""
     with db.connect() as conn:
         return db.saved_papers(conn)
+
+
+class PurgeResult(BaseModel):
+    papers_deleted: int
+    interactions_deleted: int
+    backup_path: str      # where the pre-purge copy of the database was written
+
+
+@app.delete("/data", response_model=PurgeResult)
+def purge_data():
+    """Erase all papers, likes, saves, and interaction history, to start from scratch.
+
+    A backup of the database is written first (see `backup_path`), so a purge can be undone
+    by stopping the server and copying the backup over backend/data/pulsar.db.
+    """
+    with db.connect() as conn:
+        backup_path = db.backup(conn)
+        counts = db.purge_all(conn)
+    return {**counts, "backup_path": str(backup_path)}

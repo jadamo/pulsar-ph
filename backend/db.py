@@ -207,3 +207,40 @@ def record_interaction(conn: sqlite3.Connection, paper_id: str, type: Interactio
         "SELECT liked, saved FROM paper_state WHERE paper_id = ?", (paper_id,)
     ).fetchone()
     return {"paper_id": paper_id, "liked": bool(row["liked"]), "saved": bool(row["saved"])}
+
+
+# ----------------------------------------------------------------------
+# Reset
+# ----------------------------------------------------------------------
+
+def backup(conn: sqlite3.Connection, backup_dir: Path | None = None) -> Path:
+    """Copy the whole database to `<data dir>/backups/pulsar-<UTC timestamp>.db` and return the path.
+
+    Uses SQLite's online backup API, which is safe to run while the database is open.
+    """
+    backup_dir = Path(backup_dir or Path(settings.database_path).parent / "backups")
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path = backup_dir / f"pulsar-{stamp}.db"
+    dest = sqlite3.connect(path)
+    try:
+        conn.backup(dest)
+    finally:
+        dest.close()
+    return path
+
+
+def purge_all(conn: sqlite3.Connection) -> dict:
+    """Delete every paper, interaction, and liked/saved state. Tables are kept, just emptied.
+
+    Returns how many papers and interactions were deleted.
+    """
+    counts = {
+        "papers_deleted": conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0],
+        "interactions_deleted": conn.execute("SELECT COUNT(*) FROM interactions").fetchone()[0],
+    }
+    # Children before parents, so foreign keys are never violated mid-way
+    conn.execute("DELETE FROM interactions")
+    conn.execute("DELETE FROM paper_state")
+    conn.execute("DELETE FROM papers")
+    return counts

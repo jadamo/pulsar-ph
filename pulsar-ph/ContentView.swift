@@ -39,7 +39,7 @@ struct ContentView: View {
             _ = await (today, saved)   // load both at the same time
         }
         .sheet(isPresented: $showingSettings) {
-            SettingsView(backendURL: $backendURL)
+            SettingsView(backendURL: $backendURL, feed: feed)
         }
         // Open links (arXiv page, PDF) in an in-app browser instead of leaving for Safari.
         .onOpenURL(prefersInApp: true)
