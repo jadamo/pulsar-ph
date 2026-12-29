@@ -12,7 +12,7 @@ struct SavedPapersView: View {
     var body: some View {
         List(feed.savedPapers) { paper in
             NavigationLink(value: paper) {
-                PaperRowView(paper: paper)
+                PaperRowView(paper: paper, isHidden: feed.isHidden(paper))
             }
         }
         .listStyle(.plain)

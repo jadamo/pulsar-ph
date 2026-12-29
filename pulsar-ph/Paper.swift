@@ -25,10 +25,11 @@ struct Paper: Codable, Identifiable, Hashable {
     let authors: [String]
     /// Submission date as "YYYY-MM-DD"
     let published: String
-    /// Whether you'd liked / saved this paper when it was fetched. After you tap
-    /// Like or Save, the up-to-date values live in `PaperFeedModel` (`isLiked` / `isSaved`).
+    /// Whether you'd liked / saved / hidden this paper when it was fetched. After you tap
+    /// a button, the up-to-date values live in `PaperFeedModel` (`isLiked` / `isSaved` / `isHidden`).
     var liked = false
     var saved = false
+    var hidden = false
 
     /// Link to the PDF, built from the id (e.g. https://arxiv.org/pdf/2412.01234)
     var pdfURL: URL? {

@@ -4,10 +4,11 @@ Tables
 ------
 papers        Every paper the feed has shown. Kept so saved papers survive after they
               drop out of arXiv's recent listings, and as the corpus for training.
-interactions  Append-only log of user actions (click / like / unlike / save / unsave).
-              This is the reinforcement signal for `arxiv_net`; rows are never edited.
-paper_state   Current per-paper status (liked? saved? how many clicks?), updated together
-              with `interactions` so the app can show filled hearts/bookmarks cheaply.
+interactions  Append-only log of user actions (click / like / unlike / save / unsave /
+              hide / unhide). This is the reinforcement signal for `arxiv_net`: likes, saves,
+              and clicks are positive; hides are negative. Rows are never edited.
+paper_state   Current per-paper status (liked? saved? hidden? how many clicks?), updated
+              together with `interactions` so the app can show the right state cheaply.
 
 Usage
 -----
@@ -25,8 +26,22 @@ from typing import Iterator, Literal, get_args
 
 from .config import settings
 
-InteractionType = Literal["click", "like", "unlike", "save", "unsave"]
+InteractionType = Literal["click", "like", "unlike", "save", "unsave", "hide", "unhide"]
 INTERACTION_TYPES: tuple[str, ...] = get_args(InteractionType)
+
+# Kept separate from SCHEMA because `_migrate` reuses them to rebuild the table.
+INTERACTIONS_TABLE = f"""
+CREATE TABLE IF NOT EXISTS interactions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    paper_id    TEXT NOT NULL REFERENCES papers(id),
+    type        TEXT NOT NULL CHECK (type IN ({", ".join(f"'{t}'" for t in INTERACTION_TYPES)})),
+    created_at  TEXT NOT NULL              -- UTC timestamp
+);
+"""
+INTERACTIONS_INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_interactions_paper ON interactions(paper_id);
+CREATE INDEX IF NOT EXISTS idx_interactions_time  ON interactions(created_at);
+"""
 
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS papers (
@@ -39,21 +54,16 @@ CREATE TABLE IF NOT EXISTS papers (
     first_seen  TEXT NOT NULL              -- UTC timestamp the feed first showed it
 );
 
-CREATE TABLE IF NOT EXISTS interactions (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    paper_id    TEXT NOT NULL REFERENCES papers(id),
-    type        TEXT NOT NULL CHECK (type IN ({", ".join(f"'{t}'" for t in INTERACTION_TYPES)})),
-    created_at  TEXT NOT NULL              -- UTC timestamp
-);
-CREATE INDEX IF NOT EXISTS idx_interactions_paper ON interactions(paper_id);
-CREATE INDEX IF NOT EXISTS idx_interactions_time  ON interactions(created_at);
+{INTERACTIONS_TABLE}
+{INTERACTIONS_INDEXES}
 
 CREATE TABLE IF NOT EXISTS paper_state (
     paper_id     TEXT PRIMARY KEY REFERENCES papers(id),
     liked        INTEGER NOT NULL DEFAULT 0,
     saved        INTEGER NOT NULL DEFAULT 0,
     saved_at     TEXT,                     -- when it was (most recently) saved; NULL if not saved
-    click_count  INTEGER NOT NULL DEFAULT 0
+    click_count  INTEGER NOT NULL DEFAULT 0,
+    hidden       INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -97,6 +107,38 @@ def init_db(path: Path | None = None) -> None:
     with connect(path) as conn:
         conn.execute("PRAGMA journal_mode = WAL")  # lets reads happen while a write is in progress
         conn.executescript(SCHEMA)
+        _migrate(conn)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Upgrade a database created by an older version of this file. Does nothing if up to date.
+
+    SQLite can add columns in place, but can't change a CHECK constraint, so when a new
+    interaction type is added the `interactions` table is rebuilt with all rows copied over.
+    A backup is written before rebuilding.
+    """
+    # paper_state.hidden (added with the hide feature)
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(paper_state)")}
+    if "hidden" not in columns:
+        conn.execute("ALTER TABLE paper_state ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+        conn.commit()
+
+    # interactions.type CHECK must allow every type in INTERACTION_TYPES
+    table_sql = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'interactions'"
+    ).fetchone()["sql"]
+    if any(f"'{t}'" not in table_sql for t in INTERACTION_TYPES):
+        backup(conn)
+        conn.executescript(f"""
+            BEGIN;
+            ALTER TABLE interactions RENAME TO interactions_old;
+            {INTERACTIONS_TABLE}
+            INSERT INTO interactions (id, paper_id, type, created_at)
+                SELECT id, paper_id, type, created_at FROM interactions_old;
+            DROP TABLE interactions_old;
+            {INTERACTIONS_INDEXES}
+            COMMIT;
+        """)
 
 
 # ----------------------------------------------------------------------
@@ -122,28 +164,33 @@ def upsert_papers(conn: sqlite3.Connection, papers: list[dict]) -> None:
 
 
 def attach_state(conn: sqlite3.Connection, papers: list[dict]) -> list[dict]:
-    """Return copies of `papers` with `liked` and `saved` booleans added."""
+    """Return copies of `papers` with `liked`, `saved`, and `hidden` booleans added."""
     if not papers:
         return []
     ids = [p["id"] for p in papers]
     placeholders = ",".join("?" * len(ids))
     rows = conn.execute(
-        f"SELECT paper_id, liked, saved FROM paper_state WHERE paper_id IN ({placeholders})", ids
+        f"SELECT paper_id, {', '.join(STATE_FLAGS)} FROM paper_state WHERE paper_id IN ({placeholders})",
+        ids,
     ).fetchall()
     state = {r["paper_id"]: r for r in rows}
-    return [
-        {**p,
-         "liked": bool(state[p["id"]]["liked"]) if p["id"] in state else False,
-         "saved": bool(state[p["id"]]["saved"]) if p["id"] in state else False}
-        for p in papers
-    ]
+    return [{**p, **_flags(state.get(p["id"]))} for p in papers]
+
+
+# The per-paper yes/no flags sent to the app alongside each paper.
+STATE_FLAGS = ("liked", "saved", "hidden")
+
+
+def _flags(row: sqlite3.Row | None) -> dict:
+    """{"liked": bool, "saved": bool, "hidden": bool}; all False for papers with no state yet."""
+    return {f: bool(row[f]) if row is not None else False for f in STATE_FLAGS}
 
 
 def saved_papers(conn: sqlite3.Connection) -> list[dict]:
     """All currently saved papers, most recently saved first."""
     rows = conn.execute(
         """
-        SELECT p.*, s.liked, s.saved
+        SELECT p.*, s.liked, s.saved, s.hidden
         FROM papers p JOIN paper_state s ON s.paper_id = p.id
         WHERE s.saved = 1
         ORDER BY s.saved_at DESC
@@ -160,8 +207,7 @@ def _paper_from_row(row: sqlite3.Row) -> dict:
         "abstract": row["abstract"],
         "authors": json.loads(row["authors"]),
         "published": row["published"],
-        "liked": bool(row["liked"]),
-        "saved": bool(row["saved"]),
+        **_flags(row),
     }
 
 
@@ -178,13 +224,15 @@ _STATE_UPDATES: dict[str, str] = {
     # Re-saving an already-saved paper keeps its original saved_at
     "save":   "saved_at = CASE WHEN saved = 1 THEN saved_at ELSE :now END, saved = 1",
     "unsave": "saved = 0, saved_at = NULL",
+    "hide":   "hidden = 1",
+    "unhide": "hidden = 0",
 }
 
 
 def record_interaction(conn: sqlite3.Connection, paper_id: str, type: InteractionType) -> dict:
     """Log an interaction and update the paper's current state.
 
-    Returns {"paper_id", "liked", "saved"} after the update.
+    Returns {"paper_id", "liked", "saved", "hidden"} after the update.
     Raises UnknownPaperError if the paper isn't in the database.
     """
     if type not in INTERACTION_TYPES:
@@ -204,9 +252,9 @@ def record_interaction(conn: sqlite3.Connection, paper_id: str, type: Interactio
     )
 
     row = conn.execute(
-        "SELECT liked, saved FROM paper_state WHERE paper_id = ?", (paper_id,)
+        f"SELECT {', '.join(STATE_FLAGS)} FROM paper_state WHERE paper_id = ?", (paper_id,)
     ).fetchone()
-    return {"paper_id": paper_id, "liked": bool(row["liked"]), "saved": bool(row["saved"])}
+    return {"paper_id": paper_id, **_flags(row)}
 
 
 # ----------------------------------------------------------------------

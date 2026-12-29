@@ -33,6 +33,9 @@ class PaperEncoder(nn.Module):
         super().__init__()
         if trainable not in ("none", "adapter", "all"):
             raise ValueError(f"trainable must be 'none', 'adapter' or 'all', got {trainable!r}")
+        if trainable in ["adapter", "all"]:
+            raise NotImplementedError("training SPECTER2 is not yet supported; use trainable='none'")
+        
         self.trainable = trainable
         self.max_len = max_len
         self.batch_size = batch_size
@@ -144,7 +147,7 @@ class arxiv_net(nn.Module):
         )
 
     def forward(self, papers: list[dict], text_emb: torch.Tensor | None = None) -> torch.Tensor:
-        """Returns a (num_papers,) tensor of scores; higher = show earlier. Differentiable, so train on this.
+        """Returns a (num_papers,) tensor of scores; higher = show earlier.
 
         text_emb: optional precomputed `self.encoder(papers)`. With a frozen encoder these never
                   change, so each day's papers can be embedded once and reused across training steps.

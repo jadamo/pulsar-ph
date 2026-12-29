@@ -118,7 +118,7 @@ struct APIClient {
 
 /// The kinds of user actions the backend records. Must match `InteractionType` in `backend/db.py`.
 enum InteractionType: String, Codable {
-    case click, like, unlike, save, unsave
+    case click, like, unlike, save, unsave, hide, unhide
 }
 
 /// Body of POST /interactions.
@@ -132,10 +132,11 @@ private struct InteractionRequest: Encodable {
     }
 }
 
-/// A paper's liked/saved status, as confirmed by the backend.
+/// A paper's liked/saved/hidden status, as confirmed by the backend.
 struct PaperStatus: Decodable, Equatable {
     var liked: Bool
     var saved: Bool
+    var hidden: Bool
 }
 
 /// Response of DELETE /data.

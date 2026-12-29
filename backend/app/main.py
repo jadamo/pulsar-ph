@@ -27,12 +27,13 @@ class Paper(BaseModel):
     published: str        # submission date, "YYYY-MM-DD"
     liked: bool = False   # current user state, from the database
     saved: bool = False
+    hidden: bool = False
 
 
 class InteractionIn(BaseModel):
     """Body of POST /interactions."""
     paper_id: str
-    type: db.InteractionType   # "click" | "like" | "unlike" | "save" | "unsave"
+    type: db.InteractionType   # "click" | "like" | "unlike" | "save" | "unsave" | "hide" | "unhide"
 
 
 class PaperState(BaseModel):
@@ -40,6 +41,7 @@ class PaperState(BaseModel):
     paper_id: str
     liked: bool
     saved: bool
+    hidden: bool
 
 
 @app.get("/health")

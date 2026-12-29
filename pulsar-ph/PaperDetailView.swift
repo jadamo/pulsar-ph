@@ -79,11 +79,12 @@ struct PaperDetailView: View {
         }
     }
 
-    /// Like and Save buttons. The icon fills in when active; both are disabled briefly
-    /// while the change is being sent to the backend.
+    /// Like, Save, and Hide buttons. The icon changes when active; all are disabled briefly
+    /// while a change is being sent to the backend.
     private var actionButtons: some View {
         let liked = feed.isLiked(paper)
         let saved = feed.isSaved(paper)
+        let hidden = feed.isHidden(paper)
 
         return HStack(spacing: 12) {
             Button {
@@ -102,6 +103,16 @@ struct PaperDetailView: View {
                     .contentTransition(.symbolEffect(.replace))
                     .frame(maxWidth: .infinity)
             }
+
+            // "Not interested": grays the paper out in the feed and teaches the model.
+            Button {
+                Task { await feed.toggleHide(paper) }
+            } label: {
+                Label(hidden ? "Hidden" : "Hide", systemImage: hidden ? "eye.slash.fill" : "eye.slash")
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(maxWidth: .infinity)
+            }
+            .tint(.gray)
         }
         .buttonStyle(.bordered)
         .disabled(feed.isUpdating(paper))

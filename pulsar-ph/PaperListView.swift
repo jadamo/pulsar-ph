@@ -13,9 +13,19 @@ struct PaperListView: View {
 
     var body: some View {
         List(feed.papers) { paper in
+            let hidden = feed.isHidden(paper)
             // Tapping pushes the value; `.navigationDestination` below decides what screen to show.
             NavigationLink(value: paper) {
-                PaperRowView(paper: paper)
+                PaperRowView(paper: paper, isHidden: hidden)
+            }
+            // Swipe left to hide (or unhide, if already hidden). A full swipe triggers it directly.
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button {
+                    Task { await feed.toggleHide(paper) }
+                } label: {
+                    Label(hidden ? "Unhide" : "Hide", systemImage: hidden ? "eye" : "eye.slash")
+                }
+                .tint(hidden ? .blue : .gray)
             }
         }
         .listStyle(.plain)
@@ -69,8 +79,10 @@ struct PaperListView: View {
 }
 
 /// One row in the feed: title, authors, a short abstract preview, and the date.
+/// Hidden papers are dimmed so they're easy to skip past.
 struct PaperRowView: View {
     let paper: Paper
+    var isHidden = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -88,17 +100,31 @@ struct PaperRowView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(3)
 
-            Text(paper.published)
-                .font(.caption)
-                .foregroundStyle(.tertiary)
+            HStack(spacing: 6) {
+                Text(paper.published)
+                if isHidden {
+                    Label("Hidden", systemImage: "eye.slash")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.tertiary)
         }
         .padding(.vertical, 4)
+        // Keep the row divider starting at the left edge; otherwise iOS lines it up
+        // with the "Hidden" label's text.
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        .opacity(isHidden ? 0.4 : 1)
+        .animation(.default, value: isHidden)
     }
 }
 
 #Preview("Feed") {
     NavigationStack {
-        PaperListView(feed: PaperFeedModel(papers: Paper.samples), onRefresh: {})
+        PaperListView(feed: PaperFeedModel(papers: Paper.samples.enumerated().map { index, paper in
+            var paper = paper
+            paper.hidden = (index == 1)   // show what a hidden row looks like
+            return paper
+        }), onRefresh: {})
             .navigationTitle("Today")
     }
 }

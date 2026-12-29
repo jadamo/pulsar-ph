@@ -48,6 +48,7 @@ final class PaperFeedModel {
 
     func isLiked(_ paper: Paper) -> Bool { status[paper.id]?.liked ?? paper.liked }
     func isSaved(_ paper: Paper) -> Bool { status[paper.id]?.saved ?? paper.saved }
+    func isHidden(_ paper: Paper) -> Bool { status[paper.id]?.hidden ?? paper.hidden }
     func isUpdating(_ paper: Paper) -> Bool { pendingPaperIDs.contains(paper.id) }
 
     // MARK: - Loading
@@ -109,6 +110,11 @@ final class PaperFeedModel {
         await update(paper, sending: isSaved(paper) ? .unsave : .save) { $0.saved.toggle() }
     }
 
+    /// Hiding says "not interested": the negative signal for the ranking model.
+    func toggleHide(_ paper: Paper) async {
+        await update(paper, sending: isHidden(paper) ? .unhide : .hide) { $0.hidden.toggle() }
+    }
+
     /// Logs that the paper was opened. A training signal only, so failures are ignored
     /// rather than interrupting the user with an error.
     func recordClick(_ paper: Paper) async {
@@ -126,7 +132,7 @@ final class PaperFeedModel {
         }
         guard !pendingPaperIDs.contains(paper.id) else { return }  // ignore rapid double taps
 
-        let previous = PaperStatus(liked: isLiked(paper), saved: isSaved(paper))
+        let previous = PaperStatus(liked: isLiked(paper), saved: isSaved(paper), hidden: isHidden(paper))
         var next = previous
         change(&next)
         apply(next, to: paper)
@@ -174,10 +180,10 @@ final class PaperFeedModel {
         }
     }
 
-    /// Stores the liked/saved flags that came with freshly fetched papers.
+    /// Stores the liked/saved/hidden flags that came with freshly fetched papers.
     private func remember(_ papers: [Paper]) {
         for paper in papers {
-            status[paper.id] = PaperStatus(liked: paper.liked, saved: paper.saved)
+            status[paper.id] = PaperStatus(liked: paper.liked, saved: paper.saved, hidden: paper.hidden)
         }
     }
 
